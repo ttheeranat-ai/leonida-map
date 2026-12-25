@@ -1,34 +1,69 @@
-/* Leonida Pocket Map: offline, ad-free personal map. All state lives in localStorage. */
-(() => {
+/* Leonida Pocket Map: offline, ad-free personal map. All progress lives in localStorage. */
+(async () => {
   "use strict";
 
   const $ = (s) => document.querySelector(s);
   const STORE_KEY = "leonida.v1";
+  const STATE_VERSION = 2;
   const TILE_CACHE = "tiles-v1";
-  const CATS = window.CATEGORIES;
+  const DOM_ZOOM = 3.75; // below this, everything is drawn as light canvas dots
+
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- data
+  async function getJSON(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(url + " " + r.status);
+    return r.json();
+  }
+  let catData, locations, landmarks;
+  try {
+    [catData, locations, landmarks] = await Promise.all([
+      getJSON("data/categories.json"), getJSON("data/locations.json"), getJSON("data/places.json"),
+    ]);
+  } catch (e) {
+    document.body.insertAdjacentHTML("beforeend",
+      '<div class="fatal">Couldn\'t load the map data. Connect to the internet once and reopen the app.</div>');
+    return;
+  }
+  const GROUPS = catData.groups.concat(window.EXTRA_GROUPS);
+  const CATS = catData.categories.concat(window.EXTRA_CATEGORIES);
   const CAT = Object.fromEntries(CATS.map((c) => [c.id, c]));
-  const MINE_CATS = CATS.filter((c) => c.mine);
+  const FALLBACK_CAT = "my-note";
+  const catOf = (it) => CAT[it.c] || CAT[FALLBACK_CAT];
 
   // ---------------------------------------------------------------- state
   function defaults() {
     return {
-      found: {}, fav: {}, notes: {}, custom: [],
+      v: STATE_VERSION, found: {}, fav: {}, notes: {}, custom: [],
       hidden: CATS.filter((c) => c.defaultHidden).map((c) => c.id),
-      hideFound: false, onlyFav: false, labels: true, view: null,
+      collapsed: [], hideFound: false, onlyFav: false, labels: true, view: null,
     };
   }
   function loadState() {
-    try {
-      const s = JSON.parse(localStorage.getItem(STORE_KEY));
-      return s ? Object.assign(defaults(), s) : defaults();
-    } catch (e) { return defaults(); }
+    let s;
+    try { s = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { s = null; }
+    if (!s) return defaults();
+    const oldVersion = s.v || 1;
+    s = Object.assign(defaults(), s);
+    if (oldVersion < STATE_VERSION) {
+      // v1 pins used short category ids; move them to the "My pins" ids
+      for (const p of s.custom) p.c = window.CATEGORY_RENAMES[p.c] || (CAT[p.c] ? p.c : FALLBACK_CAT);
+      s.v = STATE_VERSION;
+    }
+    for (const p of s.custom) if (!CAT[p.c]) p.c = FALLBACK_CAT;
+    return s;
   }
   const state = loadState();
   let hidden = new Set(state.hidden);
+  let collapsed = new Set(state.collapsed);
   let selected = null; // item shown in the detail sheet
   let saveTimer = null;
   function save(now) {
     state.hidden = [...hidden];
+    state.collapsed = [...collapsed];
     clearTimeout(saveTimer);
     const write = () => {
       try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
@@ -36,9 +71,10 @@
     };
     if (now) write(); else saveTimer = setTimeout(write, 250);
   }
+  save(true);
 
   // ---------------------------------------------------------------- map
-  // Game metres -> tile pixels. At zoom z: px = (x + 16384) * 2^(z-5), py = (16384 - y) * 2^(z-5)
+  // Game units -> tile pixels. At zoom z: px = (x + 16384) * 2^(z-5), py = (16384 - y) * 2^(z-5)
   const CRS = L.extend({}, L.CRS.Simple, {
     transformation: new L.Transformation(1 / 32, 512, -1 / 32, 512),
   });
@@ -46,12 +82,13 @@
 
   const map = L.map("map", {
     crs: CRS, minZoom: -1, maxZoom: 9, zoomSnap: 0.25, zoomDelta: 1, wheelPxPerZoomLevel: 90,
-    maxBounds: MAP_BOUNDS.pad(0.15), maxBoundsViscosity: 0.8,
-    attributionControl: true, zoomControl: true, preferCanvas: false, tapTolerance: 18,
+    maxBounds: MAP_BOUNDS.pad(0.15), maxBoundsViscosity: 0.8, tapTolerance: 18,
   });
   map.zoomControl.setPosition("bottomleft");
   map.attributionControl.setPrefix(false);
-  map.attributionControl.addAttribution('Map &amp; data: <a href="https://map.gtadb.org" target="_blank" rel="noopener">gtadb.org</a> (CC BY 4.0)');
+  map.attributionControl.addAttribution(
+    'Tiles: <a href="https://map.gtadb.org" target="_blank" rel="noopener">gtadb.org</a> · ' +
+    'Locations: <a href="https://github.com/fbritoferreira/gta6" target="_blank" rel="noopener">Open GTA 6 Map</a> (CC BY 4.0)');
 
   L.tileLayer("tiles/{z}/{z},{y},{x}.jpg", {
     minNativeZoom: 0, maxNativeZoom: 6, minZoom: -1, maxZoom: 9, tileSize: 256,
@@ -60,78 +97,97 @@
   }).addTo(map);
 
   if (state.view) map.setView([state.view[0], state.view[1]], state.view[2]);
-  else map.fitBounds(L.latLngBounds([[-8400, -9900], [9100, 3200]]));
+  else map.fitBounds(L.latLngBounds([[-8400, -10700], [9400, 3800]]));
 
-  const canvas = L.canvas({ padding: 0.3, tolerance: 6 });
-  const pinLayer = L.layerGroup().addTo(map);
-  const dotLayer = L.layerGroup().addTo(map);
+  const canvas = L.canvas({ padding: 0.3, tolerance: 8 });
+  const selLayer = L.layerGroup().addTo(map); // selection ring + search areas
 
   function updateZoomClass() {
     const z = map.getZoom(), cl = map.getContainer().classList;
-    cl.toggle("zoom-lo", z < 2);
-    cl.toggle("zoom-mid", z >= 2 && z < 3.5);
+    cl.toggle("zoom-mid", z < 5);
     cl.toggle("zoom-hi", z >= 5.75);
   }
   map.getContainer().classList.toggle("show-labels", !!state.labels);
   updateZoomClass();
-  map.on("zoomend", updateZoomClass);
+  map.on("zoomend", () => { updateZoomClass(); resizeDots(); });
   map.on("moveend", () => {
     const c = map.getCenter();
     state.view = [Math.round(c.lat), Math.round(c.lng), map.getZoom()];
     save();
+    renderView();
   });
 
   // ---------------------------------------------------------------- items
-  let places = [];          // from data/places.json
-  const markers = new Map(); // id -> marker
-  let allItems = [];         // places + custom pins
+  let allItems = [];
   const byId = new Map();
-
   function rebuildItems() {
-    allItems = places.concat(state.custom.map((p) => Object.assign({ mine: true }, p)));
+    const mine = state.custom.map((p) => Object.assign({ mine: true, t: "My pin" }, p));
+    allItems = locations.concat(landmarks, mine);
     byId.clear();
-    allItems.forEach((it) => byId.set(it.id, it));
+    for (const it of allItems) byId.set(it.id, it);
   }
 
-  function esc(s) {
-    return String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-  }
-
-  // "Lombank, Ocean Beach, Vice Beach" -> "Lombank" for map labels
+  const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
   const shortName = (n) => (n.startsWith("Unnamed") ? n : n.split(",")[0]);
-  function pinClass(it) {
-    return "pin" + (state.found[it.id] ? " found" : "") + (state.fav[it.id] ? " fav" : "") +
-      (it.mine ? " mine" : "") + (selected && selected.id === it.id ? " selected" : "");
-  }
-  function pinHtml(it) {
-    const cat = CAT[it.c] || CAT.note;
-    return `<div class="${pinClass(it)}" style="--c:${cat.color}">${cat.icon}<b class="lbl">${esc(shortName(it.n))}</b></div>`;
-  }
-  function makeMarker(it) {
-    const cat = CAT[it.c] || CAT.note;
-    let m;
-    if (cat.dots) {
-      m = L.circleMarker([it.y, it.x], { renderer: canvas, radius: 4, weight: 1.5, color: "#10121c", fillOpacity: 0.95 });
-      styleDot(m, it);
-    } else {
-      m = L.marker([it.y, it.x], {
-        icon: L.divIcon({ className: "pin-wrap", html: pinHtml(it), iconSize: [30, 30], iconAnchor: [15, 15] }),
-        riseOnHover: true, keyboard: false,
-      });
-    }
-    m.on("click", (e) => { L.DomEvent.stop(e); openSheet(it); });
-    markers.set(it.id, m);
-    return m;
+
+  const dotCache = new Map(), pinCache = new Map();
+  const shown = new Set();
+
+  function dotRadius(it) {
+    const z = map.getZoom(), lm = catOf(it).dots;
+    return (z < 1 ? 2.6 : z < 2.5 ? 3.4 : 4.4) * (lm ? 0.8 : 1);
   }
   function styleDot(m, it) {
-    const fill = state.fav[it.id] ? "#f1c40f" : state.found[it.id] ? "#6b7285" : "#dfe6e9";
-    m.setStyle({ fillColor: fill, opacity: state.found[it.id] ? 0.4 : 1, fillOpacity: state.found[it.id] ? 0.5 : 0.95 });
+    const f = !!state.found[it.id], fav = !!state.fav[it.id];
+    m.setStyle({
+      fillColor: fav ? "#f1c40f" : catOf(it).color,
+      color: fav ? "#fff" : "#10121c",
+      opacity: f ? 0.35 : 0.9, fillOpacity: f ? 0.3 : 0.95, weight: fav ? 1.5 : 1,
+    });
+  }
+  function dotFor(it) {
+    let m = dotCache.get(it.id);
+    if (!m) {
+      m = L.circleMarker([it.y, it.x], { renderer: canvas, radius: dotRadius(it), bubblingMouseEvents: false });
+      styleDot(m, it);
+      m.on("click", (e) => { L.DomEvent.stop(e); openSheet(it); });
+      dotCache.set(it.id, m);
+    }
+    return m;
+  }
+  function pinClass(it) {
+    return "pin" + (state.found[it.id] ? " found" : "") + (state.fav[it.id] ? " fav" : "") + (it.mine ? " mine" : "");
+  }
+  function pinIcon(it) {
+    const cat = catOf(it);
+    return L.divIcon({
+      className: "pin-wrap", iconSize: [30, 30], iconAnchor: [15, 15],
+      html: `<div class="${pinClass(it)}" style="--c:${cat.color}">${cat.icon}<b class="lbl">${esc(shortName(it.n))}</b></div>`,
+    });
+  }
+  function pinFor(it) {
+    let m = pinCache.get(it.id);
+    if (!m) {
+      m = L.marker([it.y, it.x], { icon: pinIcon(it), keyboard: false, riseOnHover: true });
+      m.on("click", (e) => { L.DomEvent.stop(e); openSheet(it); });
+      pinCache.set(it.id, m);
+    }
+    return m;
+  }
+  function dropMarkers(id) {
+    for (const cache of [dotCache, pinCache]) {
+      const m = cache.get(id);
+      if (m) { if (shown.has(m)) { map.removeLayer(m); shown.delete(m); } cache.delete(id); }
+    }
   }
   function restyle(it) {
-    const m = markers.get(it.id);
-    if (!m) return;
-    if (m instanceof L.CircleMarker) styleDot(m, it);
-    else m.setIcon(L.divIcon({ className: "pin-wrap", html: pinHtml(it), iconSize: [30, 30], iconAnchor: [15, 15] }));
+    const d = dotCache.get(it.id);
+    if (d) styleDot(d, it);
+    const p = pinCache.get(it.id);
+    if (p) p.setIcon(pinIcon(it));
+  }
+  function resizeDots() {
+    for (const m of shown) if (m instanceof L.CircleMarker) m.setRadius(dotRadius(m._item));
   }
 
   function isVisible(it) {
@@ -140,63 +196,91 @@
     if (state.onlyFav && !state.fav[it.id]) return false;
     return true;
   }
+  let visible = [];
   function refresh() {
-    for (const it of allItems) {
-      const m = markers.get(it.id) || makeMarker(it);
-      const layer = CAT[it.c] && CAT[it.c].dots ? dotLayer : pinLayer;
-      const vis = isVisible(it);
-      if (vis && !layer.hasLayer(m)) layer.addLayer(m);
-      else if (!vis && layer.hasLayer(m)) layer.removeLayer(m);
-    }
+    visible = allItems.filter(isVisible);
+    renderView();
     renderPanel();
+  }
+  // Show only what is on screen: dots when zoomed out, pins when zoomed in.
+  function renderView() {
+    const z = map.getZoom(), dom = z >= DOM_ZOOM;
+    const b = map.getBounds().pad(dom ? 0.3 : 0.15);
+    const want = new Set();
+    for (const it of visible) {
+      if (!b.contains([it.y, it.x])) continue;
+      const m = !dom || catOf(it).dots ? dotFor(it) : pinFor(it);
+      m._item = it;
+      want.add(m);
+    }
+    for (const m of shown) if (!want.has(m)) { map.removeLayer(m); shown.delete(m); }
+    for (const m of want) if (!shown.has(m)) {
+      if (m instanceof L.CircleMarker) m.setRadius(dotRadius(m._item));
+      map.addLayer(m); shown.add(m);
+    }
   }
 
   // ---------------------------------------------------------------- panel
   const panel = $("#panel"), scrim = $("#scrim");
-  function openPanel() { renderPanel(); panel.classList.add("open"); panel.setAttribute("aria-hidden", "false"); scrim.hidden = false; refreshOfflineStatus(); }
+  function openPanel() { panel.classList.add("open"); renderPanel(); panel.setAttribute("aria-hidden", "false"); scrim.hidden = false; refreshOfflineStatus(); }
   function closePanel() { panel.classList.remove("open"); panel.setAttribute("aria-hidden", "true"); scrim.hidden = true; }
   $("#btnMenu").onclick = openPanel;
   $("#btnClose").onclick = closePanel;
   scrim.onclick = closePanel;
 
+  const fmt = (n) => n.toLocaleString();
   function renderPanel() {
+    if (!panel.classList.contains("open")) return; // rendered when opened
     const counts = {};
-    let found = 0, fav = 0;
+    let found = 0, fav = 0, compTotal = 0, compFound = 0;
     for (const it of allItems) {
       const c = (counts[it.c] = counts[it.c] || { total: 0, found: 0 });
+      const f = !!state.found[it.id];
       c.total++;
-      if (state.found[it.id]) { c.found++; found++; }
+      if (f) { c.found++; found++; }
       if (state.fav[it.id]) fav++;
+      if (CAT[it.c] && CAT[it.c].completion) { compTotal++; if (f) compFound++; }
     }
-    $("#statFound").textContent = found.toLocaleString();
-    $("#statFav").textContent = fav.toLocaleString();
-    $("#statMine").textContent = state.custom.length.toLocaleString();
+    $("#statFound").textContent = fmt(found);
+    $("#statFav").textContent = fmt(fav);
+    $("#statComp").textContent = compTotal ? (100 * compFound / compTotal).toFixed(compFound ? 1 : 0) + "%" : "–";
+    $("#statCompSub").textContent = `100%: ${fmt(compFound)}/${fmt(compTotal)}`;
     $("#optHideFound").checked = !!state.hideFound;
     $("#optOnlyFav").checked = !!state.onlyFav;
     $("#optLabels").checked = !!state.labels;
 
-    const html = window.GROUPS.map((g) => {
-      const cats = CATS.filter((c) => c.group === g.id);
+    $("#cats").innerHTML = GROUPS.map((g) => {
+      const cats = CATS.filter((c) => c.group === g);
       if (!cats.length) return "";
+      let gt = 0, gf = 0;
       const rows = cats.map((c) => {
         const n = counts[c.id] || { total: 0, found: 0 };
-        const icon = c.dots ? "" : c.icon;
+        gt += n.total; gf += n.found;
         return `<div class="cat${hidden.has(c.id) ? " off" : ""}" data-cat="${c.id}">
-          <div class="pin" style="--c:${c.color}">${icon}</div>
-          <span class="cat-name">${esc(c.name)}</span>
-          <span class="cat-count">${n.found ? n.found + "/" : ""}${n.total}</span>
+          <div class="pin" style="--c:${c.color}">${c.dots ? "" : c.icon}</div>
+          <span class="cat-name">${esc(c.name)}${c.completion ? ' <i class="tag100">100%</i>' : ""}</span>
+          <span class="cat-count">${n.found ? fmt(n.found) + "/" : ""}${fmt(n.total)}</span>
           <button class="only" data-only="${c.id}">Only</button></div>`;
       }).join("");
-      return `<div class="group"><div class="group-head"><span>${esc(g.name)}</span>
-        <button data-group="${g.id}">${cats.every((c) => hidden.has(c.id)) ? "show" : "hide"}</button></div>${rows}</div>`;
+      const allOff = cats.every((c) => hidden.has(c.id));
+      return `<div class="group${collapsed.has(g) ? " collapsed" : ""}">
+        <div class="group-head"><button class="group-title" data-collapse="${esc(g)}"><span class="chev">▾</span>${esc(g)}
+          <span class="group-count">${gf ? fmt(gf) + "/" : ""}${fmt(gt)}</span></button>
+          <button class="group-toggle" data-group="${esc(g)}">${allOff ? "show" : "hide"}</button></div>
+        <div class="group-body">${rows}</div></div>`;
     }).join("");
-    $("#cats").innerHTML = html;
   }
 
   $("#cats").addEventListener("click", (e) => {
     const only = e.target.closest("[data-only]");
     const grp = e.target.closest("[data-group]");
+    const col = e.target.closest("[data-collapse]");
     const row = e.target.closest("[data-cat]");
+    if (col) {
+      const g = col.dataset.collapse;
+      collapsed.has(g) ? collapsed.delete(g) : collapsed.add(g);
+      save(); renderPanel(); return;
+    }
     if (only) {
       hidden = new Set(CATS.map((c) => c.id).filter((id) => id !== only.dataset.only));
     } else if (grp) {
@@ -211,6 +295,7 @@
   });
   $("#showAll").onclick = () => { hidden = new Set(CATS.filter((c) => c.defaultHidden).map((c) => c.id)); save(); refresh(); };
   $("#hideAll").onclick = () => { hidden = new Set(CATS.map((c) => c.id)); save(); refresh(); };
+  $("#only100").onclick = () => { hidden = new Set(CATS.filter((c) => !c.completion).map((c) => c.id)); save(); refresh(); toast("Showing only what counts toward 100%"); };
   $("#optHideFound").onchange = (e) => { state.hideFound = e.target.checked; save(); refresh(); };
   $("#optOnlyFav").onchange = (e) => { state.onlyFav = e.target.checked; save(); refresh(); };
   $("#optLabels").onchange = (e) => {
@@ -220,17 +305,29 @@
 
   // ---------------------------------------------------------------- detail sheet
   const sheet = $("#sheet");
+  function drawSelection(it) {
+    selLayer.clearLayers();
+    if (!it) return;
+    for (const [x, y, r] of it.a || []) {
+      L.circle([y, x], { radius: r, color: catOf(it).color, weight: 2, fillOpacity: 0.15, interactive: false }).addTo(selLayer);
+    }
+    L.circleMarker([it.y, it.x], { radius: 17, color: "#2fc8dc", weight: 3, fill: false, interactive: false }).addTo(selLayer);
+  }
   function openSheet(it) {
-    const prev = selected;
     selected = it;
-    if (prev && prev.id !== it.id) restyle(prev);
-    restyle(it);
-    const cat = CAT[it.c] || CAT.note;
+    drawSelection(it);
+    const cat = catOf(it);
     const icon = $("#sIcon");
     icon.style.setProperty("--c", cat.color);
     icon.textContent = cat.dots ? "📍" : cat.icon;
     $("#sTitle").textContent = it.n;
-    $("#sSub").textContent = `${cat.name} · X ${Math.round(it.x)}, Y ${Math.round(it.y)}`;
+    $("#sSub").textContent = it.t && it.t !== cat.name ? `${it.t} · ${cat.name}` : cat.name;
+    $("#sBadges").innerHTML =
+      (cat.completion ? '<span class="badge b100">Counts toward 100%</span>' : "") +
+      (it.e === "ultimate" ? '<span class="badge bult">Ultimate Edition</span>' : "") +
+      `<span class="badge">X ${Math.round(it.x)}, Y ${Math.round(it.y)}</span>`;
+    $("#sDesc").textContent = it.d || "";
+    $("#sDesc").hidden = !it.d;
     $("#sNote").value = state.notes[it.id] || "";
     $("#sMine").hidden = !it.mine;
     disarm($("#sDelete"));
@@ -241,9 +338,8 @@
   function closeSheet() {
     sheet.classList.remove("open");
     sheet.setAttribute("aria-hidden", "true");
-    const prev = selected;
     selected = null;
-    if (prev) restyle(prev);
+    drawSelection(null);
   }
   function syncSheetButtons() {
     if (!selected) return;
@@ -259,14 +355,25 @@
     if (state[key][id]) delete state[key][id]; else state[key][id] = Date.now();
     save(); restyle(selected); syncSheetButtons();
     if (navigator.vibrate) navigator.vibrate(12);
-    refresh();
+    if ((key === "found" && state.hideFound) || (key === "fav" && state.onlyFav)) refresh(); else renderPanel();
   }
   $("#sFound").onclick = () => toggleFlag("found");
   $("#sFav").onclick = () => toggleFlag("fav");
+  // jump to the closest item of the same category not yet found
+  $("#sNext").onclick = () => {
+    if (!selected) return;
+    const from = selected;
+    let best = null, bd = Infinity;
+    for (const it of allItems) {
+      if (it.c !== from.c || it.id === from.id || state.found[it.id]) continue;
+      const d = (it.x - from.x) ** 2 + (it.y - from.y) ** 2;
+      if (d < bd) { bd = d; best = it; }
+    }
+    if (best) focusItem(best); else toast("Nothing left to find in this category 🎉");
+  };
   $("#sNote").addEventListener("input", (e) => {
     if (!selected) return;
-    const v = e.target.value.trim();
-    if (v) state.notes[selected.id] = e.target.value; else delete state.notes[selected.id];
+    if (e.target.value.trim()) state.notes[selected.id] = e.target.value; else delete state.notes[selected.id];
     save();
   });
 
@@ -288,8 +395,7 @@
     const id = selected.id;
     state.custom = state.custom.filter((p) => p.id !== id);
     delete state.found[id]; delete state.fav[id]; delete state.notes[id];
-    const m = markers.get(id);
-    if (m) { pinLayer.removeLayer(m); markers.delete(id); }
+    dropMarkers(id);
     save(); closeSheet(); rebuildItems(); refresh();
     toast("Pin deleted");
   });
@@ -302,8 +408,7 @@
       const p = state.custom.find((q) => q.id === it.id);
       if (!p) return;
       p.x = round1(ll.lng); p.y = round1(ll.lat);
-      const m = markers.get(it.id);
-      if (m) { pinLayer.removeLayer(m); markers.delete(it.id); }
+      dropMarkers(it.id);
       save(); rebuildItems(); refresh(); openSheet(byId.get(it.id));
     });
   };
@@ -326,8 +431,7 @@
   }
   $("#placeCancel").onclick = endPlace;
   $("#placeOk").onclick = () => {
-    const cb = placeCb;
-    const ll = map.getCenter();
+    const cb = placeCb, ll = map.getCenter();
     endPlace();
     if (cb) cb(ll);
   };
@@ -336,7 +440,7 @@
     startPlace("Move the map so the cross is on the spot. Tip: long-press the map to drop a pin right away.", (ll) => openEditor(null, ll));
   };
 
-  // long-press anywhere on the map (touch); right-click on desktop
+  // long-press on the map (touch); right-click on desktop
   let lp = null, lpFiredAt = 0;
   const mapEl = map.getContainer();
   const clearLp = () => { if (lp) { clearTimeout(lp.t); lp = null; } };
@@ -367,15 +471,12 @@
   // editor
   const editor = $("#editor");
   let editing = null, editLatLng = null;
-  (function fillCatSelect() {
-    const sel = $("#eCat");
-    sel.innerHTML = window.GROUPS.map((g) => {
-      const opts = CATS.filter((c) => c.group === g.id && !c.dots)
-        .map((c) => `<option value="${c.id}">${c.icon} ${esc(c.name)}</option>`).join("");
-      return opts ? `<optgroup label="${esc(g.name)}">${opts}</optgroup>` : "";
-    }).join("");
-  })();
-  let lastCat = MINE_CATS[0].id;
+  $("#eCat").innerHTML = ["My pins"].concat(GROUPS.filter((g) => g !== "My pins")).map((g) => {
+    const opts = CATS.filter((c) => c.group === g && !c.dots)
+      .map((c) => `<option value="${c.id}">${c.icon} ${esc(c.name)}</option>`).join("");
+    return opts ? `<optgroup label="${esc(g)}">${opts}</optgroup>` : "";
+  }).join("");
+  let lastCat = "my-collectible";
   function openEditor(it, ll) {
     editing = it; editLatLng = ll || null;
     $("#editTitle").textContent = it ? "Edit pin" : "New pin";
@@ -399,8 +500,7 @@
       id = editing.id;
       const p = state.custom.find((q) => q.id === id);
       if (p) { p.n = name; p.c = c; }
-      const m = markers.get(id);
-      if (m) { pinLayer.removeLayer(m); markers.delete(id); }
+      dropMarkers(id);
     } else {
       id = "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
       state.custom.push({ id, n: name, x: round1(editLatLng.lng), y: round1(editLatLng.lat), c });
@@ -415,31 +515,34 @@
   const input = $("#search"), results = $("#results");
   const norm = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   function hideResults() { results.hidden = true; }
-  input.addEventListener("input", () => {
+  let searchTimer;
+  input.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 120); });
+  function runSearch() {
     const q = norm(input.value.trim());
     if (!q) { hideResults(); return; }
     const words = q.split(/\s+/);
     const out = [];
     for (const it of allItems) {
-      const cat = CAT[it.c];
-      const hay = it._hay || (it._hay = norm(it.n + " " + (cat ? cat.name : "")));
+      const cat = catOf(it);
+      const hay = it._hay || (it._hay = norm(`${it.n} ${it.t || ""} ${cat.name}`));
       const note = state.notes[it.id] ? norm(state.notes[it.id]) : "";
-      if (words.every((w) => hay.includes(w) || note.includes(w))) {
-        // rank: user pins and named shops above anonymous landmarks
-        const score = (it.mine ? 0 : cat && cat.dots ? 2 : 1) + (hay.startsWith(words[0]) ? 0 : 0.5);
-        out.push([score, it]);
-      }
+      let score;
+      if (words.every((w) => hay.includes(w) || note.includes(w))) score = 0;
+      else if (it.d && words.every((w) => (it._dh || (it._dh = norm(it.d))).includes(w))) score = 3;
+      else continue;
+      score += (it.mine ? 0 : cat.dots ? 2 : 1) + (norm(it.n).startsWith(words[0]) ? 0 : 0.5);
+      out.push([score, it]);
     }
     out.sort((a, b) => a[0] - b[0]);
     results.innerHTML = out.length
-      ? out.slice(0, 40).map(([, it]) => {
-          const cat = CAT[it.c] || CAT.note;
-          return `<li data-id="${esc(it.id)}"><div class="pin" style="--c:${cat.color};width:26px;height:26px;font-size:13px;flex:none">${cat.dots ? "" : cat.icon}</div>
+      ? out.slice(0, 50).map(([, it]) => {
+          const cat = catOf(it);
+          return `<li data-id="${esc(it.id)}"><div class="pin sm" style="--c:${cat.color}">${cat.dots ? "" : cat.icon}</div>
             <div style="min-width:0"><div class="r-name">${esc(it.n)}</div><div class="r-sub">${esc(cat.name)}${state.found[it.id] ? " · ✓ found" : ""}</div></div></li>`;
-        }).join("") + (out.length > 40 ? `<li class="empty">${out.length - 40} more… keep typing</li>` : "")
+        }).join("") + (out.length > 50 ? `<li class="empty">${fmt(out.length - 50)} more… keep typing</li>` : "")
       : `<li class="empty">No matches</li>`;
     results.hidden = false;
-  });
+  }
   input.addEventListener("focus", () => { if (input.value.trim()) results.hidden = false; });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { const li = results.querySelector("li[data-id]"); if (li) li.click(); }
@@ -448,25 +551,19 @@
   results.addEventListener("click", (e) => {
     const li = e.target.closest("li[data-id]");
     if (!li) return;
-    const it = byId.get(li.dataset.id);
     hideResults(); input.blur();
-    focusItem(it);
+    focusItem(byId.get(li.dataset.id));
   });
 
   function focusItem(it) {
     map.flyTo([it.y, it.x], Math.max(map.getZoom(), 5), { duration: 0.6 });
-    if (!isVisible(it)) {
-      // show a short-lived ring so hidden items can still be found
-      const ring = L.circleMarker([it.y, it.x], { radius: 18, color: "#2fc8dc", weight: 3, fill: false, className: "ping" }).addTo(map);
-      setTimeout(() => map.removeLayer(ring), 4000);
-    }
     openSheet(it);
   }
 
   // ---------------------------------------------------------------- backup
   $("#btnExport").onclick = async () => {
     const data = {
-      app: "leonida-pocket-map", version: 1, exported: new Date().toISOString(),
+      app: "leonida-pocket-map", version: STATE_VERSION, exported: new Date().toISOString(),
       found: state.found, fav: state.fav, notes: state.notes, custom: state.custom, hidden: [...hidden],
     };
     const name = `leonida-backup-${new Date().toISOString().slice(0, 10)}.json`;
@@ -495,24 +592,30 @@
       Object.assign(state.notes, d.notes || {});
       const have = new Set(state.custom.map((p) => p.id));
       for (const p of d.custom || []) {
-        if (p && p.id && !have.has(p.id) && isFinite(p.x) && isFinite(p.y)) state.custom.push({ id: String(p.id), n: String(p.n || "Pin"), x: +p.x, y: +p.y, c: CAT[p.c] ? p.c : "note" });
+        if (!p || !p.id || have.has(p.id) || !isFinite(p.x) || !isFinite(p.y)) continue;
+        let c = p.c;
+        if ((d.version || 1) < 2) c = window.CATEGORY_RENAMES[c] || c;
+        state.custom.push({ id: String(p.id), n: String(p.n || "Pin"), x: +p.x, y: +p.y, c: CAT[c] ? c : FALLBACK_CAT });
       }
-      save(true); rebuildItems(); refresh();
+      save(true); rebuildItems();
+      for (const it of allItems) restyle(it);
+      refresh();
       toast("Backup imported (merged with what was here)");
     } catch (err) { toast("That file isn't a Leonida map backup"); }
   };
   $("#btnReset").onclick = (e) => armed(e.currentTarget, "Tap again: erase found, favorites, notes & pins", () => {
+    for (const p of state.custom) dropMarkers(p.id);
     state.found = {}; state.fav = {}; state.notes = {}; state.custom = [];
-    for (const [id, m] of markers) if (!byId.get(id) || byId.get(id).mine) { pinLayer.removeLayer(m); markers.delete(id); }
     save(true); closeSheet(); rebuildItems();
-    allItems.forEach(restyle); refresh();
+    for (const it of allItems) restyle(it);
+    refresh();
     toast("Progress reset");
   });
 
   // ---------------------------------------------------------------- offline tiles
   let manifest = null, dlAbort = false, downloading = false;
   async function getManifest() {
-    if (!manifest) manifest = await (await fetch("tiles/manifest.json")).json();
+    if (!manifest) manifest = await getJSON("tiles/manifest.json");
     return manifest;
   }
   function tileUrls(maxZ) {
@@ -529,7 +632,7 @@
   async function refreshOfflineStatus() {
     const el = $("#offlineStatus");
     if (!("caches" in window)) {
-      el.textContent = "Offline saving needs the app to be opened over HTTPS (or localhost). See README.";
+      el.textContent = "Offline saving needs the app to be opened over HTTPS (or localhost).";
       $("#dlBasic").disabled = $("#dlFull").disabled = true;
       return;
     }
@@ -539,9 +642,8 @@
       $("#dlBasic").textContent = `Download street detail (${mb(basic.bytes)})`;
       $("#dlFull").textContent = `Download full detail (${mb(full.bytes)})`;
       if (downloading) return;
-      const cache = await caches.open(TILE_CACHE);
-      const n = (await cache.keys()).length;
-      el.textContent = `${n.toLocaleString()} of ${full.urls.length.toLocaleString()} map tiles saved on this device.`;
+      const n = (await (await caches.open(TILE_CACHE)).keys()).length;
+      el.textContent = `${fmt(n)} of ${fmt(full.urls.length)} map tiles saved on this device.`;
     } catch (e) { el.textContent = "Couldn't read offline status."; }
   }
   async function download(maxZ) {
@@ -563,7 +665,7 @@
       const total = urls.length;
       const tick = () => {
         $("#progressBar").style.width = (100 * done / total).toFixed(1) + "%";
-        el.textContent = `Saving map… ${done.toLocaleString()} / ${total.toLocaleString()}` + (failed ? ` (${failed} failed)` : "");
+        el.textContent = `Saving map… ${fmt(done)} / ${fmt(total)}` + (failed ? ` (${failed} failed)` : "");
       };
       tick();
       async function worker() {
@@ -603,12 +705,7 @@
     toastTimer = setTimeout(() => (t.hidden = true), 2600);
   }
 
-  if ("serviceWorker" in navigator && window.isSecureContext) {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
-  }
-
-  fetch("data/places.json")
-    .then((r) => r.json())
-    .then((data) => { places = data; rebuildItems(); refresh(); })
-    .catch(() => { rebuildItems(); refresh(); toast("Couldn't load place data"); });
+  rebuildItems();
+  refresh();
+  document.body.classList.add("ready");
 })();

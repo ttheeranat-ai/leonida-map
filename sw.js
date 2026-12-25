@@ -1,6 +1,6 @@
 // Service worker: keeps the app and map tiles available offline.
 // Bump SHELL_VERSION whenever you change app files so phones pick up the update.
-const SHELL_VERSION = "shell-v1";
+const SHELL_VERSION = "shell-v2";
 const TILE_CACHE = "tiles-v1";
 const SHELL = [
   "./",
@@ -11,6 +11,8 @@ const SHELL = [
   "vendor/leaflet/leaflet.js",
   "vendor/leaflet/leaflet.css",
   "data/places.json",
+  "data/locations.json",
+  "data/categories.json",
   "tiles/manifest.json",
   "manifest.webmanifest",
   "icons/icon-180.png",
@@ -20,7 +22,7 @@ const SHELL = [
 
 self.addEventListener("install", (e) => {
   e.waitUntil(
-    caches.open(SHELL_VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())
+    caches.open(SHELL_VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting())
   );
 });
 

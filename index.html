@@ -53,11 +53,12 @@
   <div class="stats">
     <div><b id="statFound">0</b><span>found</span></div>
     <div><b id="statFav">0</b><span>favorites</span></div>
-    <div><b id="statMine">0</b><span>my pins</span></div>
+    <div><b id="statComp">0%</b><span id="statCompSub">100%</span></div>
   </div>
   <div class="chips">
     <button id="showAll" class="chip">Show all</button>
     <button id="hideAll" class="chip">Hide all</button>
+    <button id="only100" class="chip">100% list</button>
     <label class="chip toggle"><input type="checkbox" id="optHideFound">Hide found</label>
     <label class="chip toggle"><input type="checkbox" id="optOnlyFav">Only favorites</label>
     <label class="chip toggle"><input type="checkbox" id="optLabels">Labels</label>
@@ -88,7 +89,9 @@
 
   <section class="box credits">
     <h3>Credits</h3>
-    <p class="small">Map tiles &amp; landmark data: <b>GTA VI Map Tiles / Landmarks Data</b> by gtadb.org and contributors, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a> — map.gtadb.org. The base map is a community reconstruction; categories and names were adapted. Built with Leaflet (BSD-2).</p>
+    <p class="small"><b>Locations</b> (collectibles, activities, crime, places): <a href="https://github.com/fbritoferreira/gta6" target="_blank" rel="noopener">Open GTA 6 Map</a> by fbritoferreira and contributors, CC BY 4.0. Coordinates converted to game units; screenshots left out.</p>
+    <p class="small"><b>Map tiles &amp; landmarks</b>: GTA VI Map Tiles / Landmarks Data by <a href="https://map.gtadb.org" target="_blank" rel="noopener">gtadb.org</a> and contributors, CC BY 4.0. Names tidied.</p>
+    <p class="small">License: <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">creativecommons.org/licenses/by/4.0</a>. Built with Leaflet (BSD-2). Data is community-made and may contain mistakes.</p>
     <p class="small muted">Unofficial personal fan tool. Not affiliated with Rockstar Games or Take-Two. Grand Theft Auto is a trademark of Take-Two Interactive.</p>
   </section>
 </aside>
@@ -104,9 +107,12 @@
     </div>
     <button id="sClose" class="icon-btn" aria-label="Close">✕</button>
   </div>
+  <div id="sBadges" class="badges"></div>
+  <p id="sDesc" class="desc"></p>
   <div class="row">
     <button id="sFound" class="btn toggle-btn">✓ Found</button>
-    <button id="sFav" class="btn toggle-btn">★ Favorite</button>
+    <button id="sFav" class="btn toggle-btn">★</button>
+    <button id="sNext" class="btn ghost">Next ›</button>
   </div>
   <textarea id="sNote" rows="2" placeholder="Add a note…"></textarea>
   <div class="row" id="sMine">

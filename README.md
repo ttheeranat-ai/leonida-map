@@ -4,21 +4,26 @@ A personal, ad-free GTA VI map that runs on your phone and works offline.
 
 ## Features
 - Full Leonida map with pinch zoom from the whole state down to street level (zoom 0–6, ~31k tiles).
-- **~600 places** in 28 categories: safehouses, garages, banks, gun shops, mod shops, Pay 'n' Spray,
-  gas, clothes, bars, food and more. A layer of 6,800 landmarks is available as dots (off by default).
-- **"My pins"** categories for your own tracking (collectibles, loot, stashes, rare vehicles, missions,
-  animals, notes). Long-press the map, or tap **＋**, to drop a pin.
-- Mark anything **Found** or **Favorite**, add notes, use **Hide found** and **Only favorites**,
-  toggle categories with a per-category **Only** button, and see found/total counts.
-- Search across names, categories and your notes.
+- **10,240 locations in 54 categories** from Open GTA 6 Map: Cocaine flamingos, collectible cards, SCOOP containers,
+  WAiNK scans, meteorites, yellow loot boxes, hidden packages, treasures, safes, towable ATMs, random events,
+  stunt jumps, races, gang operations, stores to stick up, shops, food, transport and more, each with a description.
+- **100% tracker**: categories that count toward in-game 100% are tagged, the **100% list** chip shows only those,
+  and the panel shows your overall completion.
+- **Next ›** jumps to the nearest unfound item of the same category.
+- A layer of 7,400 real-life-matched landmarks from gtadb.org (off by default, shown as dots).
+- **"My pins"** for your own spots. Long-press the map, or tap **＋**.
+- Found / Favorite / notes, **Hide found**, **Only favorites**, an **Only** button per category, collapsible groups.
+- Search across names, types, categories, descriptions and your notes.
+- Zoomed out, everything is drawn as light dots. Zoomed in, the dots become pins, only for what's on screen. This keeps it fast on a phone.
 - Everything is stored on the phone (localStorage), with no account and no ads. **Export/Import** makes a JSON backup.
-- An installable PWA. In **Menu → Offline map**, download the whole map for airplane-mode use:
-  street detail is about 26 MB, full detail about 86 MB.
+- An installable PWA. In **Menu → Offline map**, download the whole map for airplane-mode use
+  (street detail is about 26 MB, full detail about 86 MB).
 
-## Why the collectible lists start empty
-gta6map.io's terms forbid copying or scraping its location data, so this app doesn't use it.
-The map tiles and places come from **gtadb.org**, which publishes them openly under CC BY 4.0
-(attribution is shown in the app). Add collectibles yourself as you find them, using the "My pins" categories.
+## Where the data comes from
+gta6map.io's terms forbid copying or scraping its location data, so none of it is used here. Instead:
+- **Locations**: [Open GTA 6 Map](https://github.com/fbritoferreira/gta6) by fbritoferreira and contributors (CC BY 4.0).
+  It's community data, so expect some mistakes. Missions/story quests are not in it; use "My missions & quests" pins.
+- **Map tiles and landmarks**: [gtadb.org](https://map.gtadb.org) (CC BY 4.0).
 
 ## Layout
 ```
@@ -33,11 +38,11 @@ vendor/gtadb/        sparse git checkout of github.com/rolux/gtadb.org (source d
 
 ## Update the data
 ```
-cd vendor/gtadb && git pull && cd ../..
-python -I tools/build.py
+sh tools/fetch_data.sh     # pulls gtadb + Open GTA 6 Map into vendor/
+python -I tools/build.py   # add --no-tiles to skip copying tiles
 ```
 Then bump `SHELL_VERSION` in `app/sw.js` so installed phones pick up the new files.
-Change category names, icons and colours in `app/js/categories.js`. The tag→category mapping is in `tools/build.py`.
+Location categories come from Open GTA 6 Map's `categories.json`. Your own pin categories and the landmark layer are in `app/js/categories.js`.
 
 ## Run on your PC
 ```
@@ -61,7 +66,9 @@ browsers only allow those over **HTTPS**.
 4. Export a backup now and then. Clearing browser data, or iOS evicting an unused web app, erases progress.
 
 ## Credits
+- Locations: Open GTA 6 Map (fbritoferreira and contributors), CC BY 4.0, https://github.com/fbritoferreira/gta6.
+  Changes: coordinates converted to game units, screenshots and some fields left out.
 - GTA VI Map Tiles and Landmarks Data (CC BY 4.0), https://map.gtadb.org, by gtadb.org and contributors.
-  Changes: names shortened, tags regrouped into categories, tiles re-served unchanged.
+  Changes: names tidied, tiles re-served unchanged.
 - Leaflet, BSD-2-Clause.
 - Unofficial fan tool. Not affiliated with Rockstar Games or Take-Two Interactive.
