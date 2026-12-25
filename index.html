@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#10121c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Leonida">
+<title>Leonida Pocket Map</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="map"></div>
+
+<!-- top bar -->
+<header id="topbar">
+  <button id="btnMenu" class="icon-btn" aria-label="Menu">☰</button>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search places & pins" autocomplete="off" enterkeyhint="search">
+    <ul id="results" hidden></ul>
+  </div>
+</header>
+
+<!-- floating buttons -->
+<div id="fabs">
+  <button id="btnAdd" class="fab" aria-label="Add pin">＋</button>
+</div>
+<div id="coords" hidden></div>
+
+<!-- place mode (add / move pin) -->
+<div id="crosshair" hidden></div>
+<div id="placebar" hidden>
+  <span id="placeText">Move the map to put the pin under the cross</span>
+  <div class="row">
+    <button id="placeCancel" class="btn ghost">Cancel</button>
+    <button id="placeOk" class="btn primary">Place here</button>
+  </div>
+</div>
+
+<!-- side panel -->
+<div id="scrim" hidden></div>
+<aside id="panel" aria-hidden="true">
+  <div class="panel-head">
+    <div class="brand"><span class="sun"></span>Leonida <b>Pocket Map</b></div>
+    <button id="btnClose" class="icon-btn" aria-label="Close">✕</button>
+  </div>
+  <div class="stats">
+    <div><b id="statFound">0</b><span>found</span></div>
+    <div><b id="statFav">0</b><span>favorites</span></div>
+    <div><b id="statMine">0</b><span>my pins</span></div>
+  </div>
+  <div class="chips">
+    <button id="showAll" class="chip">Show all</button>
+    <button id="hideAll" class="chip">Hide all</button>
+    <label class="chip toggle"><input type="checkbox" id="optHideFound">Hide found</label>
+    <label class="chip toggle"><input type="checkbox" id="optOnlyFav">Only favorites</label>
+    <label class="chip toggle"><input type="checkbox" id="optLabels">Labels</label>
+  </div>
+  <div id="cats"></div>
+
+  <section class="box">
+    <h3>Offline map</h3>
+    <p class="muted" id="offlineStatus">Checking…</p>
+    <div class="progress" hidden><div id="progressBar"></div></div>
+    <div class="row wrap">
+      <button id="dlBasic" class="btn">Download street detail</button>
+      <button id="dlFull" class="btn">Download full detail</button>
+      <button id="dlStop" class="btn ghost" hidden>Stop</button>
+    </div>
+    <p class="muted small">Tiles you look at are saved anyway. Downloading saves the whole map at once, so it works in airplane mode.</p>
+  </section>
+
+  <section class="box">
+    <h3>Backup</h3>
+    <p class="muted small">Progress is kept on this device only. Export a backup now and then.</p>
+    <div class="row wrap">
+      <button id="btnExport" class="btn">Export</button>
+      <label class="btn">Import<input id="fileImport" type="file" accept="application/json,.json" hidden></label>
+      <button id="btnReset" class="btn danger">Reset progress</button>
+    </div>
+  </section>
+
+  <section class="box credits">
+    <h3>Credits</h3>
+    <p class="small">Map tiles &amp; landmark data: <b>GTA VI Map Tiles / Landmarks Data</b> by gtadb.org and contributors, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a> — map.gtadb.org. The base map is a community reconstruction; categories and names were adapted. Built with Leaflet (BSD-2).</p>
+    <p class="small muted">Unofficial personal fan tool. Not affiliated with Rockstar Games or Take-Two. Grand Theft Auto is a trademark of Take-Two Interactive.</p>
+  </section>
+</aside>
+
+<!-- detail sheet -->
+<div id="sheet" class="sheet" aria-hidden="true">
+  <div class="grip"></div>
+  <div class="sheet-head">
+    <div id="sIcon" class="pin big"></div>
+    <div class="sheet-titles">
+      <div id="sTitle"></div>
+      <div id="sSub" class="muted small"></div>
+    </div>
+    <button id="sClose" class="icon-btn" aria-label="Close">✕</button>
+  </div>
+  <div class="row">
+    <button id="sFound" class="btn toggle-btn">✓ Found</button>
+    <button id="sFav" class="btn toggle-btn">★ Favorite</button>
+  </div>
+  <textarea id="sNote" rows="2" placeholder="Add a note…"></textarea>
+  <div class="row" id="sMine">
+    <button id="sEdit" class="btn ghost">Edit</button>
+    <button id="sMove" class="btn ghost">Move</button>
+    <button id="sDelete" class="btn danger">Delete</button>
+  </div>
+</div>
+
+<!-- pin editor -->
+<div id="editor" class="modal" hidden>
+  <form id="editForm" class="modal-card">
+    <h3 id="editTitle">New pin</h3>
+    <label>Name<input id="eName" required maxlength="80" placeholder="e.g. Meteorite #12"></label>
+    <label>Category<select id="eCat"></select></label>
+    <label>Note<textarea id="eNote" rows="2" maxlength="500"></textarea></label>
+    <div class="row">
+      <button type="button" id="eCancel" class="btn ghost">Cancel</button>
+      <button type="submit" class="btn primary">Save</button>
+    </div>
+  </form>
+</div>
+
+<div id="toast" hidden></div>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="js/categories.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
